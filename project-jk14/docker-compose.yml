@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: jk14
+      POSTGRES_USER: jk14
+      POSTGRES_PASSWORD: jk14
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jk14 -d jk14"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  black-box:
+    build:
+      context: ./black-box
+    environment:
+      DATABASE_URL: postgres://jk14:jk14@db:5432/jk14
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  agency-face:
+    build:
+      context: ./agency-face
+    environment:
+      DATABASE_URL: postgres://jk14:jk14@db:5432/jk14
+      NEXT_PUBLIC_APP_NAME: Project JK14
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db_data:
+
