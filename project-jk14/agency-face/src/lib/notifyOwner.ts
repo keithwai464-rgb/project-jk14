@@ -1,5 +1,3 @@
-import { pool } from "@/lib/db";
-
 export async function notifyOwnerStub(params: {
   leadId: string;
   ownerPhoneE164: string;

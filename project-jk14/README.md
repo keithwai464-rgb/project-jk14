@@ -42,3 +42,11 @@ curl -sS -X POST "http://localhost:3000/api/whatsapp/webhook" \
   -d '{"from":"+254700000000","text":"Jane Doe"}'
 ```
 
+## Deploy on Render (`agency-face`)
+
+- **Root Directory**: `project-jk14/agency-face`
+- **Build Command**: `npm install && npm run build`
+- **Start Command**: `npm run start`
+
+Set **`DATABASE_URL`** on the web service (e.g. your Render Postgres **Internal** URL). The Postgres pool is created on **first request**, not when modules load, so `next build` can succeed even when the DB URL is only available at runtime.
+

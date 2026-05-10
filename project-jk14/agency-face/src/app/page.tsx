@@ -1,4 +1,7 @@
-import { pool } from "@/lib/db";
+import { getPool } from "@/lib/db";
+
+/** Never run this page at build time (no DB / env on Render build workers). */
+export const dynamic = "force-dynamic";
 
 type Lead = {
   id: string;
@@ -10,7 +13,7 @@ type Lead = {
 };
 
 async function getLeads(): Promise<Lead[]> {
-  const { rows } = await pool.query(
+  const { rows } = await getPool().query(
     `select id, phone_e164, full_name, source, status, created_at
      from leads
      order by created_at desc

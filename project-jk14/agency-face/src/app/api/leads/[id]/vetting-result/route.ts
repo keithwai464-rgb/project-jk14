@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { pool } from "@/lib/db";
+import { getPool } from "@/lib/db";
+
+export const dynamic = "force-dynamic";
 
 type Params = { id: string };
 
@@ -15,7 +17,7 @@ export async function POST(req: Request, ctx: { params: Promise<Params> }) {
     vetting_summary?: unknown;
   };
 
-  const { rows } = await pool.query(
+  const { rows } = await getPool().query(
     `update leads
       set status = $1,
           license_verified = coalesce($2, license_verified),
@@ -42,7 +44,7 @@ export async function POST(req: Request, ctx: { params: Promise<Params> }) {
   const updated = rows[0];
   if (!updated) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
 
-  await pool.query(`insert into lead_events (lead_id, type, payload) values ($1,$2,$3::jsonb)`, [
+  await getPool().query(`insert into lead_events (lead_id, type, payload) values ($1,$2,$3::jsonb)`, [
     id,
     "VettingResultSet",
     JSON.stringify({ status: body.status })

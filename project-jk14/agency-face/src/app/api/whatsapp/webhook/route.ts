@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
-import { pool } from "@/lib/db";
+import { getPool } from "@/lib/db";
 import { nextVetting, type VettingState } from "@/lib/vetting";
 import { notifyOwnerStub } from "@/lib/notifyOwner";
+
+export const dynamic = "force-dynamic";
 
 // Minimal WhatsApp-style webhook.
 // POST JSON: { from: "+2547...", text: "message", conversation_id?: "abc", owner_phone_e164?: "+2547..." }
@@ -27,7 +29,7 @@ export async function POST(req: Request) {
   const conversationId = coalesceConversationId(body);
   const phone = body.from.trim();
 
-  const client = await pool.connect();
+  const client = await getPool().connect();
   try {
     await client.query("begin");
 
