@@ -32,6 +32,7 @@ services:
       context: ./agency-face
     environment:
       DATABASE_URL: postgres://jk14:jk14@db:5432/jk14
+      DATABASE_SSL: "false"
       NEXT_PUBLIC_APP_NAME: Project JK14
     ports:
       - "3000:3000"
