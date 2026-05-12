@@ -5,11 +5,10 @@ import { notifyOwnerStub } from "@/lib/notifyOwner";
 
 export const dynamic = "force-dynamic";
 
-// Minimal WhatsApp-style webhook.
-// POST JSON: { from: "+2547...", text: "message", conversation_id?: "abc", owner_phone_e164?: "+2547..." }
-// Response JSON: { reply: "..." , lead_id: "..." }
+// POST JSON: { client_id, from, text, conversation_id?, owner_phone_e164? }
 
 type Inbound = {
+  client_id: string;
   from: string;
   text: string;
   conversation_id?: string;
@@ -22,33 +21,44 @@ function coalesceConversationId(inb: Inbound) {
 
 export async function POST(req: Request) {
   const body = (await req.json()) as Inbound;
-  if (!body?.from || !body?.text) {
-    return NextResponse.json({ error: "from and text are required" }, { status: 400 });
+  if (!body?.client_id || !body?.from || !body?.text) {
+    return NextResponse.json(
+      { error: "client_id, from, and text are required" },
+      { status: 400 }
+    );
+  }
+
+  const { rows: cRows } = await getPool().query(`select id from clients where id = $1`, [body.client_id]);
+  if (!cRows[0]) {
+    return NextResponse.json({ error: "Unknown client_id" }, { status: 404 });
   }
 
   const conversationId = coalesceConversationId(body);
   const phone = body.from.trim();
 
-  const client = await getPool().connect();
+  const db = await getPool().connect();
   try {
-    await client.query("begin");
+    await db.query("begin");
 
-    const leadRes = await client.query(
+    const leadRes = await db.query(
       `select *
          from leads
-        where phone_e164 = $1
+        where phone_e164 = $1 and client_id = $2
         order by created_at desc
         limit 1`,
-      [phone]
+      [phone, body.client_id]
     );
 
-    let lead = leadRes.rows[0] as any | undefined;
+    let lead = leadRes.rows[0] as Record<string, unknown> | undefined;
     if (!lead) {
-      const created = await client.query(
-        `insert into leads (source, trigger, phone_e164, status, conversation_id, owner_phone_e164, vetting_summary)
-         values ($1,$2,$3,$4,$5,$6,$7::jsonb)
+      const created = await db.query(
+        `insert into leads (
+           client_id, source, trigger, phone_e164, status, conversation_id, owner_phone_e164, vetting_summary
+         )
+         values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
          returning *`,
         [
+          body.client_id,
           "whatsapp",
           "inbound_message",
           phone,
@@ -58,23 +68,24 @@ export async function POST(req: Request) {
           JSON.stringify({ state: { stage: "start" } satisfies VettingState })
         ]
       );
-      lead = created.rows[0];
-      await client.query(`insert into lead_events (lead_id, type, payload) values ($1,$2,$3::jsonb)`, [
+      lead = created.rows[0] as Record<string, unknown>;
+      await db.query(`insert into lead_events (lead_id, type, payload) values ($1,$2,$3::jsonb)`, [
         lead.id,
         "LeadCreated",
-        JSON.stringify({ source: "whatsapp", trigger: "inbound_message" })
+        JSON.stringify({ source: "whatsapp", trigger: "inbound_message", client_id: body.client_id })
       ]);
     }
 
-    const currentState = (lead.vetting_summary?.state ?? null) as VettingState | null;
+    const currentState = ((lead.vetting_summary as { state?: VettingState } | null)?.state ??
+      null) as VettingState | null;
     const patch = nextVetting(currentState, body.text);
 
     const nextSummary = {
-      ...(lead.vetting_summary ?? {}),
+      ...((lead.vetting_summary as object) ?? {}),
       state: patch.state
     };
 
-    const updatedRes = await client.query(
+    const updatedRes = await db.query(
       `update leads
           set conversation_id = $1,
               owner_phone_e164 = coalesce($2, owner_phone_e164),
@@ -103,9 +114,9 @@ export async function POST(req: Request) {
         lead.id
       ]
     );
-    const updated = updatedRes.rows[0];
+    const updated = updatedRes.rows[0] as Record<string, unknown>;
 
-    await client.query(`insert into lead_events (lead_id, type, payload) values ($1,$2,$3::jsonb)`, [
+    await db.query(`insert into lead_events (lead_id, type, payload) values ($1,$2,$3::jsonb)`, [
       lead.id,
       "WhatsAppMessageIn",
       JSON.stringify({ from: phone, text: body.text, conversation_id: conversationId })
@@ -113,31 +124,36 @@ export async function POST(req: Request) {
 
     if (patch.status === "vetted_passed") {
       const ownerPhone =
-        updated.owner_phone_e164 ?? process.env.DEFAULT_OWNER_PHONE_E164 ?? null;
+        (updated.owner_phone_e164 as string | null) ??
+        process.env.DEFAULT_OWNER_PHONE_E164 ??
+        null;
       if (ownerPhone) {
         const msg =
-          `New vetted lead: ${updated.full_name ?? "—"} (${updated.phone_e164}). ` +
-          `Pickup: ${updated.pickup_datetime ?? "—"}, Return: ${updated.return_datetime ?? "—"}, ` +
-          `Car: ${updated.car_class ?? "—"}, Budget: ${updated.budget_kes ?? "—"} KES.`;
+          `New vetted lead: ${(updated.full_name as string | null) ?? "—"} (${updated.phone_e164}). ` +
+          `Pickup: ${(updated.pickup_datetime as string | null) ?? "—"}, Return: ${(updated.return_datetime as string | null) ?? "—"}, ` +
+          `Car: ${(updated.car_class as string | null) ?? "—"}, Budget: ${(updated.budget_kes as number | null) ?? "—"} KES.`;
 
-        // Persist + log notification stub
-        await notifyOwnerStub({ leadId: lead.id, ownerPhoneE164: ownerPhone, message: msg });
+        await notifyOwnerStub({ leadId: lead.id as string, ownerPhoneE164: ownerPhone, message: msg });
 
-        const notified = await client.query(
-          `update leads set status = 'owner_notified' where id = $1 returning *`,
-          [lead.id]
-        );
-        lead = notified.rows[0];
+        const notified = await db.query(`update leads set status = 'owner_notified' where id = $1 returning *`, [
+          lead.id
+        ]);
+        lead = notified.rows[0] as Record<string, unknown>;
       }
     }
 
-    await client.query("commit");
-    return NextResponse.json({ reply: patch.reply, lead_id: lead.id, conversation_id: conversationId });
-  } catch (e: any) {
-    await client.query("rollback");
-    return NextResponse.json({ error: e?.message ?? "unknown error" }, { status: 500 });
+    await db.query("commit");
+    return NextResponse.json({
+      reply: patch.reply,
+      lead_id: lead.id,
+      conversation_id: conversationId,
+      client_id: body.client_id
+    });
+  } catch (e: unknown) {
+    await db.query("rollback");
+    const msg = e instanceof Error ? e.message : "unknown error";
+    return NextResponse.json({ error: msg }, { status: 500 });
   } finally {
-    client.release();
+    db.release();
   }
 }
-

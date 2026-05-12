@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -15,9 +16,16 @@ DATABASE_URL = os.environ.get("DATABASE_URL")
 if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL is required")
 
-pool = ConnectionPool(conninfo=DATABASE_URL, min_size=1, max_size=10, kwargs={"row_factory": dict_row})
+# Render Postgres expects TLS; local Docker often does not.
+_conn = DATABASE_URL
+if os.environ.get("DATABASE_SSL", "").lower() in ("1", "true", "yes"):
+    _conn = DATABASE_URL + ("&" if "?" in DATABASE_URL else "?") + "sslmode=require"
+elif re.search(r"render\.com|neon\.tech|supabase\.co", DATABASE_URL, re.I) and "sslmode=" not in DATABASE_URL:
+    _conn = DATABASE_URL + ("&" if "?" in DATABASE_URL else "?") + "sslmode=require"
 
-app = FastAPI(title="JK14 Black Box", version="0.1.0")
+pool = ConnectionPool(conninfo=_conn, min_size=1, max_size=10, kwargs={"row_factory": dict_row})
+
+app = FastAPI(title="JK14 Black Box", version="0.2.0")
 
 LeadStatus = Literal[
     "new",
@@ -31,6 +39,7 @@ LeadStatus = Literal[
 
 
 class LeadCreate(BaseModel):
+    client_id: UUID
     source: str
     phone_e164: str
 
@@ -52,7 +61,10 @@ class LeadCreate(BaseModel):
 
 
 class LeadOut(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     id: UUID
+    client_id: UUID
     source: str
     phone_e164: str
     status: LeadStatus
@@ -86,6 +98,12 @@ def _insert_event(cur, lead_id: UUID, event_type: str, payload: dict[str, Any] |
     )
 
 
+def _ensure_client(cur, client_id: UUID) -> None:
+    cur.execute("select 1 from clients where id = %s", (client_id,))
+    if cur.fetchone() is None:
+        raise HTTPException(status_code=400, detail="Unknown client_id")
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     with pool.connection() as conn:
@@ -99,18 +117,20 @@ def health() -> dict[str, str]:
 def create_lead(payload: LeadCreate) -> LeadOut:
     with pool.connection() as conn:
         with conn.cursor() as cur:
+            _ensure_client(cur, payload.client_id)
             cur.execute(
                 """
                 insert into leads (
-                  source, trigger, campaign_id, adset_id, ad_id,
+                  client_id, source, trigger, campaign_id, adset_id, ad_id,
                   full_name, phone_e164, email,
                   pickup_city, pickup_datetime, return_datetime,
                   car_class, budget_kes, owner_phone_e164
                 )
-                values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 returning *
                 """,
                 (
+                    str(payload.client_id),
                     payload.source,
                     payload.trigger,
                     payload.campaign_id,
@@ -135,12 +155,29 @@ def create_lead(payload: LeadCreate) -> LeadOut:
 
 
 @app.get("/leads", response_model=list[LeadOut])
-def list_leads(limit: int = 50, status: LeadStatus | None = None) -> list[LeadOut]:
+def list_leads(
+    client_id: UUID | None = Query(default=None, description="Filter by tenant"),
+    limit: int = 50,
+    status: LeadStatus | None = None,
+) -> list[LeadOut]:
     limit = max(1, min(limit, 200))
     with pool.connection() as conn:
         with conn.cursor() as cur:
-            if status:
-                cur.execute("select * from leads where status = %s order by created_at desc limit %s", (status, limit))
+            if client_id and status:
+                cur.execute(
+                    "select * from leads where client_id = %s and status = %s order by created_at desc limit %s",
+                    (str(client_id), status, limit),
+                )
+            elif client_id:
+                cur.execute(
+                    "select * from leads where client_id = %s order by created_at desc limit %s",
+                    (str(client_id), limit),
+                )
+            elif status:
+                cur.execute(
+                    "select * from leads where status = %s order by created_at desc limit %s",
+                    (status, limit),
+                )
             else:
                 cur.execute("select * from leads order by created_at desc limit %s", (limit,))
             rows = cur.fetchall()
@@ -197,4 +234,3 @@ def set_vetting_result(lead_id: UUID, payload: VettingResultIn) -> LeadOut:
             _insert_event(cur, lead_id, "VettingResultSet", {"status": payload.status})
         conn.commit()
     return LeadOut(**updated)
-

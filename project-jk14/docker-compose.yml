@@ -33,6 +33,7 @@ services:
     environment:
       DATABASE_URL: postgres://jk14:jk14@db:5432/jk14
       DATABASE_SSL: "false"
+      AUTH_SECRET: "0123456789abcdef0123456789abcdef"
       NEXT_PUBLIC_APP_NAME: Project JK14
     ports:
       - "3000:3000"
